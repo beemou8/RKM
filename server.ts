@@ -88,7 +88,7 @@ async function startServer() {
   const normalJson = express.json({ limit: process.env.JSON_BODY_LIMIT || '1mb' });
   const uploadJson = express.json({ limit: process.env.UPLOAD_JSON_BODY_LIMIT || '20mb' });
   app.use((req, res, next) => {
-    const largeUpload = /^\/api\/(?:schedule\/(?:import|member-pilihan-upload|tipe-member-upload)|member-pareto\/upload)/.test(req.path);
+    const largeUpload = /^\/api\/(?:schedule\/(?:import|member-pilihan-upload|tipe-member-upload)|member-tipe\/(?:upload-preview|apply-tipe)|member-pareto\/upload)/.test(req.path);
     return (largeUpload ? uploadJson : normalJson)(req, res, next);
   });
 

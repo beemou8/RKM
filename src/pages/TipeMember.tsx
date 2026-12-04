@@ -10,10 +10,10 @@ import {
 } from 'lucide-react';
 import {
   fetchMemberTipe, exportMemberTipeUrl, applyTipeMember,
-  tipeMemberUploadTemplateUrl, uploadTipeMember, type TipeMemberUploadResult,
+  memberTipeUploadTemplateUrl, previewUploadTipeMember, type TipeMemberUploadPreviewResult,
   memberPilihanTemplateUrl, uploadMemberPilihan, type MemberPilihanUploadResult,
 } from '../lib/api';
-import type { MemberTipeRow } from '../types';
+import type { MemberTipeRow, TipeMember as MemberTipeValue } from '../types';
 import { Card, CardHeader, StatCard, Badge, EmptyState, Button, Select, Pagination } from '../components/ui';
 import type { LayoutContext } from '../components/Layout';
 
@@ -53,6 +53,8 @@ export default function TipeMember() {
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [showApplyModal, setShowApplyModal] = useState(false);
   const [showUploadTipeModal, setShowUploadTipeModal] = useState(false);
+  const [uploadPresetTipe, setUploadPresetTipe] = useState<'dari_file' | MemberTipeValue>('dari_file');
+  const [applyFeedback, setApplyFeedback] = useState<string | null>(null);
   const [showPilihanModal, setShowPilihanModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -244,7 +246,17 @@ export default function TipeMember() {
             <Button variant="primary" onClick={() => setShowPilihanModal(true)}>
               <Star className="w-3.5 h-3.5" /> Upload Member Pilihan
             </Button>
-            <Button variant="ghost" onClick={() => setShowUploadTipeModal(true)}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setUploadPresetTipe(
+                  filterTipe === 'Aktif' || filterTipe === 'Sleeper' || filterTipe === 'Belum Aktivasi' || filterTipe === 'Tidak Aktif'
+                    ? filterTipe
+                    : 'dari_file'
+                );
+                setShowUploadTipeModal(true);
+              }}
+            >
               <UploadCloud className="w-3.5 h-3.5" /> Upload Tipe Member
             </Button>
             <a href={exportMemberTipeUrl(cabang, bulan, tahun, filterTipe)}>
@@ -370,6 +382,21 @@ export default function TipeMember() {
       {error && (
         <Card className="p-4 border-rose-500/30 bg-rose-500/5">
           <p className="text-sm text-rose-400">{error}</p>
+        </Card>
+      )}
+
+      {applyFeedback && (
+        <Card className="p-3.5 border-emerald-500/30 bg-emerald-500/10 flex items-center justify-between gap-3">
+          <p className="text-xs font-medium text-emerald-400 flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" /> {applyFeedback}
+          </p>
+          <button
+            type="button"
+            onClick={() => setApplyFeedback(null)}
+            className="text-emerald-400/80 hover:text-emerald-300 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </Card>
       )}
 
@@ -670,9 +697,30 @@ export default function TipeMember() {
             right={
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone="slate">{filteredData.length.toLocaleString('id-ID')} / {filteredTotal.toLocaleString('id-ID')}</Badge>
-                {selectedRows.length > 0 && (
+                {filterTipe === 'Member Pilihan' ? (
+                  <Button variant="ghost" onClick={() => setShowPilihanModal(true)}>
+                    <UploadCloud className="w-3.5 h-3.5" /> Upload Member Pilihan
+                  </Button>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setUploadPresetTipe(filterTipe === 'semua' ? 'dari_file' : filterTipe);
+                      setShowUploadTipeModal(true);
+                    }}
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    {filterTipe === 'semua' ? 'Upload Tipe Member' : `Upload ${filterTipe}`}
+                  </Button>
+                )}
+                {filterTipe !== 'Member Pilihan' && (selectedRows.length > 0 || filteredData.length > 0) && (
                   <Button variant="primary" onClick={() => setShowApplyModal(true)}>
-                    <Tag className="w-3.5 h-3.5" /> Terapkan Tipe ({selectedRows.length})
+                    <Tag className="w-3.5 h-3.5" />
+                    {selectedRows.length > 0
+                      ? `Terapkan (${selectedRows.length} dipilih)`
+                      : filterTipe === 'semua'
+                        ? `Terapkan (${filteredData.length.toLocaleString('id-ID')})`
+                        : `Terapkan ${filterTipe} (${filteredData.length.toLocaleString('id-ID')})`}
                   </Button>
                 )}
               </div>
@@ -796,15 +844,34 @@ export default function TipeMember() {
 
       {showApplyModal && (
         <ApplyTipeModal
-          items={selectedRows}
+          items={selectedRows.length > 0 ? selectedRows : filteredData}
+          cabang={cabang}
+          defaultTargetTipe={
+            filterTipe === 'Aktif' || filterTipe === 'Sleeper' || filterTipe === 'Belum Aktivasi' || filterTipe === 'Tidak Aktif'
+              ? filterTipe
+              : 'keep'
+          }
           onClose={() => setShowApplyModal(false)}
-          onDone={() => {
+          onDone={(count, label) => {
             setShowApplyModal(false);
             setChecked({});
+            setRefreshKey((k) => k + 1);
+            setApplyFeedback(`Tipe ${label} berhasil diterapkan untuk ${count.toLocaleString('id-ID')} member di jadwal bulanan.`);
           }}
         />
       )}
-      {showUploadTipeModal && <UploadTipeMemberModal onClose={() => setShowUploadTipeModal(false)} />}
+      {showUploadTipeModal && (
+        <UploadTipeMemberModal
+          cabang={cabang}
+          initialTipe={uploadPresetTipe}
+          onClose={() => setShowUploadTipeModal(false)}
+          onDone={(count) => {
+            setShowUploadTipeModal(false);
+            setRefreshKey((k) => k + 1);
+            setApplyFeedback(`Upload selesai. Tipe member berhasil diterapkan untuk ${count.toLocaleString('id-ID')} member di jadwal bulanan.`);
+          }}
+        />
+      )}
       {showPilihanModal && (
         <UploadMemberPilihanModal
           cabang={cabang}
@@ -822,24 +889,45 @@ export default function TipeMember() {
   );
 }
 
+const TIPE_OPTIONS: MemberTipeValue[] = ['Aktif', 'Sleeper', 'Belum Aktivasi', 'Tidak Aktif'];
+
 function ApplyTipeModal({
   items,
+  cabang,
+  defaultTargetTipe = 'keep',
   onClose,
   onDone,
 }: {
   items: MemberTipeRow[];
+  cabang: string;
+  defaultTargetTipe?: 'keep' | MemberTipeValue;
   onClose: () => void;
-  onDone: () => void;
+  onDone: (count: number, label: string) => void;
 }) {
+  const [targetTipe, setTargetTipe] = useState<'keep' | MemberTipeValue>(defaultTargetTipe);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const summaryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of items) {
+      const tipe = targetTipe === 'keep' ? item.tipe : targetTipe;
+      counts[tipe] = (counts[tipe] || 0) + 1;
+    }
+    return counts;
+  }, [items, targetTipe]);
 
   const submit = async () => {
     setSubmitting(true);
     setError(null);
     try {
-      await applyTipeMember(items.map((i) => ({ kode_member: i.kode_member, tipe: i.tipe })));
-      onDone();
+      const payload = items.map((i) => ({
+        kode_member: i.kode_member,
+        tipe: targetTipe === 'keep' ? i.tipe : targetTipe,
+      }));
+      const res = await applyTipeMember(payload, cabang);
+      const label = targetTipe === 'keep' ? 'member' : targetTipe;
+      onDone(res.count, label);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -848,26 +936,83 @@ function ApplyTipeModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm px-4">
-      <Card className="w-full max-w-sm p-5 space-y-4">
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+      <Card className="w-full max-w-lg p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="font-display text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
-            <Tag className="w-4 h-4 text-blue-400" /> Terapkan Tipe Member
+            <Tag className="w-4 h-4 text-blue-400" /> Preview &amp; Terapkan Tipe Member
           </h3>
           <button onClick={onClose} className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
+
         <p className="text-xs text-[var(--text-muted)]">
-          Tipe dari <strong className="text-[var(--text-primary)]">{items.length}</strong> member terpilih akan disinkronkan ke seluruh jadwal bulanan.
+          Sebanyak <strong className="text-[var(--text-primary)]">{items.length.toLocaleString('id-ID')}</strong> member akan diperbarui kolom <span className="font-mono">tipe_member</span> di <span className="font-mono">tbtr_jadwal_bulanan</span> (Member Pilihan tetap dipertahankan).
         </p>
+
+        <div>
+          <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">Tipe yang Diterapkan</label>
+          <Select
+            value={targetTipe}
+            onChange={(e) => setTargetTipe(e.target.value as 'keep' | MemberTipeValue)}
+            className="w-full text-xs"
+          >
+            <option value="keep">Sesuai tipe masing-masing di tabel</option>
+            {TIPE_OPTIONS.map((t) => (
+              <option key={t} value={t}>Set semua sebagai: {t}</option>
+            ))}
+          </Select>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {Object.entries(summaryCounts).map(([tipe, count]) => (
+            <Badge key={tipe} tone={TONE[tipe] || 'slate'}>
+              {tipe}: {count.toLocaleString('id-ID')}
+            </Badge>
+          ))}
+        </div>
+
+        <div className="border border-[var(--border)] rounded-lg overflow-hidden">
+          <div className="max-h-44 overflow-y-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[var(--wash-1)] text-[10px] uppercase text-[var(--text-muted)] sticky top-0">
+                <tr>
+                  <th className="px-3 py-2">Kode</th>
+                  <th className="px-3 py-2">Nama Member</th>
+                  <th className="px-3 py-2 text-right">Tipe Baru</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {items.slice(0, 12).map((item) => {
+                  const nextTipe = targetTipe === 'keep' ? item.tipe : targetTipe;
+                  return (
+                    <tr key={item.kode_member}>
+                      <td className="px-3 py-1.5 font-mono text-blue-400">{item.kode_member}</td>
+                      <td className="px-3 py-1.5 text-[var(--text-primary)] truncate max-w-[200px]">{item.nama_member}</td>
+                      <td className="px-3 py-1.5 text-right">
+                        <Badge tone={TONE[nextTipe] || 'slate'}>{nextTipe}</Badge>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {items.length > 12 && (
+            <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)] bg-[var(--wash-1)] border-t border-[var(--border)]">
+              + {(items.length - 12).toLocaleString('id-ID')} member lainnya
+            </div>
+          )}
+        </div>
+
         {error && <p className="text-xs text-rose-400">{error}</p>}
-        <div className="flex gap-2.5 pt-2">
-          <Button variant="ghost" className="flex-1" onClick={onClose}>
+        <div className="flex gap-2.5 pt-1">
+          <Button variant="ghost" className="flex-1" onClick={onClose} disabled={submitting}>
             Batal
           </Button>
-          <Button variant="primary" className="flex-1" disabled={submitting} onClick={submit}>
-            {submitting ? 'Menyimpan...' : 'Terapkan'}
+          <Button variant="primary" className="flex-1" disabled={submitting || items.length === 0} onClick={submit}>
+            {submitting ? 'Menerapkan...' : `Terapkan (${items.length.toLocaleString('id-ID')})`}
           </Button>
         </div>
       </Card>
@@ -972,68 +1117,242 @@ function UploadMemberPilihanModal({
   );
 }
 
-function UploadTipeMemberModal({ onClose }: { onClose: () => void }) {
+function UploadTipeMemberModal({
+  cabang,
+  initialTipe = 'dari_file',
+  onClose,
+  onDone,
+}: {
+  cabang: string;
+  initialTipe?: 'dari_file' | MemberTipeValue;
+  onClose: () => void;
+  onDone: (count: number) => void;
+}) {
+  const [targetTipe, setTargetTipe] = useState<'dari_file' | MemberTipeValue>(initialTipe);
+  const [forceTargetTipe, setForceTargetTipe] = useState(initialTipe !== 'dari_file');
   const [file, setFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [result, setResult] = useState<TipeMemberUploadResult | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [previewResult, setPreviewResult] = useState<TipeMemberUploadPreviewResult | null>(null);
+  const [appliedCount, setAppliedCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const submit = async () => {
+  const handlePreview = async () => {
     if (!file) {
       setError('Pilih file .xlsx terlebih dahulu.');
       return;
     }
-    setUploading(true);
+    setLoadingPreview(true);
     setError(null);
-    setResult(null);
+    setPreviewResult(null);
+    setAppliedCount(null);
     try {
-      const r = await uploadTipeMember(file);
-      setResult(r);
-      setFile(null);
+      const r = await previewUploadTipeMember(
+        file,
+        cabang,
+        targetTipe,
+        targetTipe !== 'dari_file' && forceTargetTipe
+      );
+      setPreviewResult(r);
     } catch (e: any) {
       setError(e.message);
     } finally {
-      setUploading(false);
+      setLoadingPreview(false);
     }
   };
 
+  const handleApply = async () => {
+    if (!previewResult || previewResult.preview.length === 0) return;
+    setApplying(true);
+    setError(null);
+    try {
+      const res = await applyTipeMember(
+        previewResult.preview.map((row) => ({
+          kode_member: row.kode_member,
+          tipe: row.tipe_baru,
+        })),
+        cabang
+      );
+      setAppliedCount(res.count);
+      onDone(res.count);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const resetPreview = () => {
+    setPreviewResult(null);
+    setAppliedCount(null);
+    setError(null);
+  };
+
   return (
-    <div className="fixed inset-0 z-[9999] bg-black/60 flex items-center justify-center p-4">
-      <Card className="w-full max-w-md p-5">
+    <div className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <Card className="w-full max-w-2xl p-5 max-h-[90vh] flex flex-col">
         <div className="flex justify-between items-center mb-4">
           <h2 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
-            <UploadCloud className="w-4 h-4 text-blue-400" /> Upload Tipe Member
+            <UploadCloud className="w-4 h-4 text-blue-400" />
+            {targetTipe === 'dari_file' ? 'Upload Tipe Member' : `Upload Member ${targetTipe}`}
           </h2>
           <button onClick={onClose} className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]">
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="space-y-4">
-          <a href={tipeMemberUploadTemplateUrl()} target="_blank" rel="noreferrer">
-            <Button variant="ghost" className="w-full justify-center">
-              <Download className="w-3.5 h-3.5" /> Download Template
-            </Button>
-          </a>
+
+        <div className="space-y-3 overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                Target Tipe Member
+              </label>
+              <Select
+                value={targetTipe}
+                onChange={(e) => {
+                  const next = e.target.value as 'dari_file' | MemberTipeValue;
+                  setTargetTipe(next);
+                  setForceTargetTipe(next !== 'dari_file');
+                  resetPreview();
+                }}
+                className="w-full text-xs"
+              >
+                <option value="dari_file">Sesuai Kolom Tipe di Excel</option>
+                {TIPE_OPTIONS.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </Select>
+            </div>
+            <a href={memberTipeUploadTemplateUrl(targetTipe)} target="_blank" rel="noreferrer">
+              <Button variant="ghost" className="w-full justify-center">
+                <Download className="w-3.5 h-3.5" /> Download Template (.xlsx)
+              </Button>
+            </a>
+          </div>
+
+          {targetTipe !== 'dari_file' && (
+            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={forceTargetTipe}
+                onChange={(e) => {
+                  setForceTargetTipe(e.target.checked);
+                  resetPreview();
+                }}
+                className="cursor-pointer"
+              />
+              <span>Gunakan tipe <strong>{targetTipe}</strong> untuk semua baris di file (kolom B boleh kosong)</span>
+            </label>
+          )}
+
           <input
             type="file"
             accept=".xlsx"
-            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            onChange={(e) => {
+              setFile(e.target.files?.[0] || null);
+              resetPreview();
+            }}
             className="w-full text-xs text-[var(--text-secondary)] file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-blue-600 file:text-white file:text-xs file:font-semibold cursor-pointer"
           />
+
           {error && <p className="text-xs text-rose-400">{error}</p>}
-          {result && (
-            <div className="bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-lg p-3 text-xs text-[var(--text-secondary)]">
-              Total {result.total_baris} &middot; Berhasil {result.diproses} &middot; Dilewati {result.skipped_count}
+
+          {previewResult && (
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge tone="slate">Total: {previewResult.total_baris}</Badge>
+                <Badge tone="emerald">Siap Diterapkan: {previewResult.valid_count}</Badge>
+                {previewResult.skipped_count > 0 && (
+                  <Badge tone="rose">Dilewati: {previewResult.skipped_count}</Badge>
+                )}
+              </div>
+
+              {previewResult.preview.length > 0 && (
+                <div className="border border-[var(--border)] rounded-lg overflow-hidden">
+                  <div className="max-h-64 overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[var(--wash-1)] text-[10px] uppercase text-[var(--text-muted)] sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2">Kode</th>
+                          <th className="px-3 py-2">Nama Member</th>
+                          <th className="px-3 py-2">Advisor</th>
+                          <th className="px-3 py-2">Tipe DB</th>
+                          <th className="px-3 py-2">Tipe Baru</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {previewResult.preview.slice(0, 100).map((row) => (
+                          <tr key={`${row.row}-${row.kode_member}`}>
+                            <td className="px-3 py-1.5 font-mono text-blue-400">{row.kode_member}</td>
+                            <td className="px-3 py-1.5 text-[var(--text-primary)]">{row.nama_member}</td>
+                            <td className="px-3 py-1.5 text-[var(--text-muted)]">{(row.advisor || '-').toUpperCase()}</td>
+                            <td className="px-3 py-1.5">
+                              {row.tipe_sekarang ? (
+                                <Badge tone={TONE[row.tipe_sekarang] || 'slate'}>{row.tipe_sekarang}</Badge>
+                              ) : (
+                                <span className="text-[var(--text-faint)]">-</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-1.5">
+                              <Badge tone={TONE[row.tipe_baru] || 'slate'}>{row.tipe_baru}</Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {previewResult.preview.length > 100 && (
+                    <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)] bg-[var(--wash-1)] border-t border-[var(--border)]">
+                      Menampilkan 100 dari {previewResult.preview.length.toLocaleString('id-ID')} baris valid. Semua baris valid ikut diterapkan.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {previewResult.skipped.length > 0 && (
+                <div className="bg-rose-500/5 border border-rose-500/20 rounded-lg p-3 max-h-28 overflow-y-auto space-y-1">
+                  <p className="text-[11px] font-semibold text-rose-400">Baris dilewati:</p>
+                  {previewResult.skipped.map((s, i) => (
+                    <p key={i} className="text-[11px] text-rose-300/90">
+                      Baris {s.row} ({s.kode_member}): {s.reason}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {appliedCount !== null && (
+                <p className="text-xs text-emerald-400 font-medium">
+                  Berhasil diterapkan ke {appliedCount.toLocaleString('id-ID')} member.
+                </p>
+              )}
             </div>
           )}
         </div>
-        <div className="flex gap-3 mt-5">
-          <Button variant="ghost" className="flex-1" onClick={onClose}>
+
+        <div className="flex gap-3 mt-5 pt-3 border-t border-[var(--border)]">
+          <Button variant="ghost" className="flex-1" onClick={onClose} disabled={loadingPreview || applying}>
             Tutup
           </Button>
-          <Button variant="primary" className="flex-1" disabled={uploading || !file} onClick={submit}>
-            {uploading ? 'Mengupload...' : 'Upload'}
-          </Button>
+          {!previewResult ? (
+            <Button variant="primary" className="flex-1" disabled={loadingPreview || !file} onClick={handlePreview}>
+              {loadingPreview ? 'Membaca File...' : 'Upload & Preview'}
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" className="flex-1" disabled={loadingPreview || applying || !file} onClick={handlePreview}>
+                {loadingPreview ? 'Memuat...' : 'Preview Ulang'}
+              </Button>
+              <Button
+                variant="primary"
+                className="flex-1"
+                disabled={applying || previewResult.preview.length === 0}
+                onClick={handleApply}
+              >
+                <Tag className="w-3.5 h-3.5" />
+                {applying ? 'Menerapkan...' : `Terapkan (${previewResult.preview.length.toLocaleString('id-ID')})`}
+              </Button>
+            </>
+          )}
         </div>
       </Card>
     </div>

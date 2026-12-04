@@ -1,4 +1,4 @@
-﻿import { Router } from 'express';
+import { Router } from 'express';
 import { queryLocal, getDbStatus } from '../lib/db.js';
 import { getTableVersion, fetchSupabase, fetchSupabaseCached, fetchSupabaseAll, insertSupabase, insertManySupabase, updateSupabase, deleteSupabase } from '../lib/supabase.js';
 import { distanceKm, bearing } from '../lib/geo.js';
@@ -1517,9 +1517,12 @@ function normalizeTipeMember(raw: string): string | null {
   const v = raw.trim().toLowerCase();
   if (!v) return null;
   if (v.startsWith('sleep')) return 'Sleeper';
-  if (v.startsWith('belum') || v.includes('nonaktif') || v.includes('non-aktif')) return 'Belum Aktivasi';
+  if (v.includes('tidak aktif') || v.includes('tidak_aktif') || v.includes('nonaktif') || v.includes('non-aktif') || v.includes('non aktif')) {
+    return 'Tidak Aktif';
+  }
+  if (v.startsWith('belum')) return 'Belum Aktivasi';
   if (v.startsWith('aktif')) return 'Aktif';
-  return raw.trim(); 
+  return raw.trim();
 }
 
 function excelCellToString(cell: ExcelJS.CellValue): string {
@@ -2003,7 +2006,7 @@ scheduleRouter.get('/tipe-member-template', async (_req, res) => {
     [
       '1. Gunakan file ini untuk mengisi/mengubah Tipe Member pada jadwal yang SUDAH ada, tanpa perlu upload ulang seluruh jadwal.',
       '2. Kolom Kode Member wajib diisi, harus sama dengan kode member yang sudah ada di jadwal.',
-      '3. Kolom Tipe Member wajib diisi salah satu dari: Aktif, Sleeper, atau Belum Aktivasi.',
+      '3. Kolom Tipe Member wajib diisi salah satu dari: Aktif, Sleeper, Belum Aktivasi, atau Tidak Aktif.',
       '4. Update berlaku untuk SEMUA baris jadwal milik kode member tsb (semua tanggal, termasuk yang sudah lewat).',
       '5. Kalau kode member punya beberapa baris jadwal ke depan (beberapa tanggal), SEMUA baris tersebut akan ikut ter-update.',
     ].forEach((p) => {
@@ -2047,7 +2050,7 @@ scheduleRouter.post('/tipe-member-upload', async (req, res) => {
       const tipeRaw = excelCellToString(row.getCell(2).value);
       if (!kodeMember && !tipeRaw) return; 
       const tipe = normalizeTipeMember(tipeRaw);
-      if (!kodeMember || !tipe || !['Aktif', 'Sleeper', 'Belum Aktivasi'].includes(tipe)) {
+      if (!kodeMember || !tipe || !['Aktif', 'Sleeper', 'Belum Aktivasi', 'Tidak Aktif'].includes(tipe)) {
         skipped.push({ row: rowNumber, reason: 'Kode Member atau Tipe Member kosong/tidak valid.' });
         return;
       }

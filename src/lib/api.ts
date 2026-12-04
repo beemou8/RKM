@@ -561,14 +561,61 @@ export function exportMemberTipeUrl(cabang: string, bulan?: string, tahun?: stri
   return `/api/member-tipe/export?${q}`;
 }
 
-export async function applyTipeMember(items: Array<{ kode_member: string; tipe: string }>): Promise<{ success: boolean; count: number; gagal: string[] }> {
+export async function applyTipeMember(
+  items: Array<{ kode_member: string; tipe: string }>,
+  cabang?: string
+): Promise<{ success: boolean; count: number; gagal: string[] }> {
   const res = await fetch('/api/member-tipe/apply-tipe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ items }),
+    body: JSON.stringify({ cabang, items }),
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || 'Gagal menerapkan tipe member');
+  return body;
+}
+
+export function memberTipeUploadTemplateUrl(tipe?: string): string {
+  const q = tipe && tipe !== 'dari_file' ? `?tipe=${encodeURIComponent(tipe)}` : '';
+  return `/api/member-tipe/upload-template${q}`;
+}
+
+export interface TipeMemberPreviewRow {
+  row: number;
+  kode_member: string;
+  nama_member: string;
+  advisor: string | null;
+  belanja_terakhir: string | null;
+  tipe_sekarang: string | null;
+  tipe_baru: 'Aktif' | 'Sleeper' | 'Belum Aktivasi' | 'Tidak Aktif';
+  member_pilihan: boolean;
+  status: 'valid' | 'not_found';
+}
+
+export interface TipeMemberUploadPreviewResult {
+  success: boolean;
+  cabang: string;
+  total_baris: number;
+  valid_count: number;
+  skipped_count: number;
+  preview: TipeMemberPreviewRow[];
+  skipped: Array<{ row: number; kode_member: string; reason: string }>;
+}
+
+export async function previewUploadTipeMember(
+  file: File,
+  cabang: string,
+  defaultTipe?: string,
+  forceDefaultTipe = false
+): Promise<TipeMemberUploadPreviewResult> {
+  const fileBase64 = await fileToBase64(file);
+  const res = await fetch('/api/member-tipe/upload-preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cabang, fileBase64, defaultTipe, forceDefaultTipe }),
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || 'Gagal membaca preview file upload');
   return body;
 }
 

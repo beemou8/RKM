@@ -253,6 +253,228 @@ memberTipeRouter.get('/export', async (req, res) => {
   }
 });
 
+const VALID_TIPE_MEMBER = new Set<MemberTipe>(['Aktif', 'Sleeper', 'Belum Aktivasi', 'Tidak Aktif']);
+
+function normalizeUploadedTipe(raw: string): MemberTipe | null {
+  const v = raw.trim().toLowerCase();
+  if (!v) return null;
+  if (v.startsWith('sleep')) return 'Sleeper';
+  if (v.includes('tidak aktif') || v.includes('tidak_aktif') || v.includes('nonaktif') || v.includes('non-aktif') || v.includes('non aktif')) {
+    return 'Tidak Aktif';
+  }
+  if (v.startsWith('belum')) return 'Belum Aktivasi';
+  if (v.startsWith('aktif')) return 'Aktif';
+  return null;
+}
+
+function excelCellToText(cell: ExcelJS.CellValue): string {
+  if (cell === null || cell === undefined) return '';
+  if (cell instanceof Date) return cell.toISOString().slice(0, 10);
+  if (typeof cell === 'object' && 'text' in (cell as any)) {
+    return String((cell as any).text || '').trim();
+  }
+  if (typeof cell === 'object' && 'result' in (cell as any)) {
+    return String((cell as any).result ?? '').trim();
+  }
+  return String(cell).trim();
+}
+
+memberTipeRouter.get('/upload-template', async (req, res) => {
+  try {
+    const requestedTipe = normalizeUploadedTipe(String(req.query.tipe || ''));
+    const sampleTipe = requestedTipe || 'Sleeper';
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Tipe Member');
+    const header = ws.addRow(['Kode Member', 'Tipe Member']);
+    styleHeaderRow(header);
+    ws.addRow(['2T000123', sampleTipe]);
+    ws.columns = [{ width: 20 }, { width: 22 }];
+    ws.getColumn(1).numFmt = '@';
+
+    const ws2 = wb.addWorksheet('Petunjuk');
+    const title = ws2.addRow(['Petunjuk Upload Tipe Member']);
+    title.getCell(1).font = { bold: true, size: 13 };
+    ws2.addRow([]);
+    [
+      '1. Kolom A (Kode Member) wajib diisi dengan kode member yang terdaftar di cabang.',
+      '2. Kolom B (Tipe Member) dapat diisi: Aktif, Sleeper, Belum Aktivasi, atau Tidak Aktif.',
+      '3. Jika mengupload daftar member untuk 1 kategori khusus (misal Sleeper atau Tidak Aktif), kolom B boleh dikosongkan dan pilih Target Tipe di menu upload.',
+      '4. Setelah upload, sistem menampilkan preview data member terlebih dahulu sebelum tombol Terapkan dijalankan.',
+      '5. Hapus baris contoh sebelum mengupload data asli.',
+    ].forEach((p) => {
+      const row = ws2.addRow([p]);
+      row.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
+    ws2.getColumn(1).width = 100;
+
+    const suffix = requestedTipe ? requestedTipe.replace(/\s+/g, '_') : 'Tipe_Member';
+    await sendWorkbook(res, wb, `Template_Upload_${suffix}.xlsx`);
+  } catch (err: any) {
+    console.error('[member-tipe] upload-template error:', err);
+    res.status(500).json({ error: err?.message || 'Gagal membuat template upload' });
+  }
+});
+
+memberTipeRouter.post('/upload-preview', async (req, res) => {
+  try {
+    const branch = resolveCabang(req.body?.cabang);
+    if (!branch.ok) {
+      res.status(403).json({ error: branch.reason, cabang: branch.cabang });
+      return;
+    }
+    const cabang = branch.cabang;
+    const { fileBase64, defaultTipe, forceDefaultTipe } = req.body || {};
+    if (!fileBase64) {
+      res.status(400).json({ error: 'File tidak ditemukan. Pilih file .xlsx terlebih dahulu.' });
+      return;
+    }
+
+    const fallbackTipe = defaultTipe ? normalizeUploadedTipe(String(defaultTipe)) : null;
+    if (defaultTipe && defaultTipe !== 'dari_file' && !fallbackTipe) {
+      res.status(400).json({ error: 'Target tipe member tidak valid.' });
+      return;
+    }
+
+    const buffer = Buffer.from(String(fileBase64).split(',').pop() || '', 'base64');
+    const wb = new ExcelJS.Workbook();
+    try {
+      await wb.xlsx.load(buffer as any);
+    } catch {
+      res.status(400).json({ error: 'File tidak valid. Pastikan file berformat .xlsx.' });
+      return;
+    }
+
+    const ws = wb.worksheets[0];
+    if (!ws) {
+      res.status(400).json({ error: 'Sheet data tidak ditemukan di file.' });
+      return;
+    }
+
+    const parsed: Array<{ row: number; kode_member: string; tipe_baru: MemberTipe }> = [];
+    const skipped: Array<{ row: number; kode_member: string; reason: string }> = [];
+    const seen = new Set<string>();
+
+    ws.eachRow((row, rowNumber) => {
+      const col1 = excelCellToText(row.getCell(1).value);
+      const col2 = excelCellToText(row.getCell(2).value);
+      if (!col1 && !col2) return;
+
+      // Lewati baris header jika kolom 1 berisi kata header standar
+      if (rowNumber === 1 && /kode|member|customer|id/i.test(col1)) {
+        return;
+      }
+
+      const kodeMember = col1.toUpperCase();
+      if (!kodeMember) {
+        skipped.push({ row: rowNumber, kode_member: '-', reason: 'Kode Member kosong.' });
+        return;
+      }
+      if (seen.has(kodeMember)) {
+        skipped.push({ row: rowNumber, kode_member: kodeMember, reason: 'Kode Member duplikat di file.' });
+        return;
+      }
+
+      const parsedCol2 = col2 ? normalizeUploadedTipe(col2) : null;
+      let targetTipe: MemberTipe | null = null;
+      if (forceDefaultTipe && fallbackTipe) {
+        targetTipe = fallbackTipe;
+      } else if (col2) {
+        targetTipe = parsedCol2;
+      } else {
+        targetTipe = fallbackTipe;
+      }
+
+      if (!targetTipe || !VALID_TIPE_MEMBER.has(targetTipe)) {
+        skipped.push({
+          row: rowNumber,
+          kode_member: kodeMember,
+          reason: col2
+            ? `Tipe Member "${col2}" tidak dikenali (gunakan: Aktif, Sleeper, Belum Aktivasi, atau Tidak Aktif).`
+            : 'Tipe Member kosong dan target tipe belum dipilih.',
+        });
+        return;
+      }
+
+      seen.add(kodeMember);
+      parsed.push({ row: rowNumber, kode_member: kodeMember, tipe_baru: targetTipe });
+    });
+
+    if (parsed.length === 0 && skipped.length === 0) {
+      res.status(400).json({ error: 'File tidak berisi baris data yang dapat diproses.' });
+      return;
+    }
+
+    const codes = parsed.map((p) => p.kode_member);
+    const [dbRows, pilihanCodes] = await Promise.all([
+      codes.length > 0
+        ? queryLocal<any>(
+            `${KLASIFIKASI_CTE}
+             SELECT UPPER(kode_member) AS kode_member, nama_member, advisor, belanja_terakhir, tipe
+             FROM klas
+             WHERE UPPER(kode_member) = ANY($2::text[])`,
+            [cabang, codes]
+          ).catch(() => [])
+        : Promise.resolve([]),
+      getPilihanCodes(cabang),
+    ]);
+
+    const dbMap = new Map<string, any>();
+    for (const r of dbRows || []) {
+      dbMap.set(String(r.kode_member || '').trim().toUpperCase(), r);
+    }
+    const pilihanSet = new Set(pilihanCodes);
+
+    const preview: Array<{
+      row: number;
+      kode_member: string;
+      nama_member: string;
+      advisor: string | null;
+      belanja_terakhir: string | null;
+      tipe_sekarang: MemberTipe | null;
+      tipe_baru: MemberTipe;
+      member_pilihan: boolean;
+      status: 'valid' | 'not_found';
+    }> = [];
+
+    for (const item of parsed) {
+      const match = dbMap.get(item.kode_member);
+      if (!match) {
+        skipped.push({
+          row: item.row,
+          kode_member: item.kode_member,
+          reason: `Kode ${item.kode_member} tidak ditemukan di master cabang ${cabang}.`,
+        });
+        continue;
+      }
+      preview.push({
+        row: item.row,
+        kode_member: item.kode_member,
+        nama_member: match.nama_member || item.kode_member,
+        advisor: match.advisor || null,
+        belanja_terakhir: match.belanja_terakhir || null,
+        tipe_sekarang: match.tipe || null,
+        tipe_baru: item.tipe_baru,
+        member_pilihan: pilihanSet.has(item.kode_member),
+        status: 'valid',
+      });
+    }
+
+    res.json({
+      success: true,
+      cabang,
+      total_baris: parsed.length + skipped.length,
+      valid_count: preview.length,
+      skipped_count: skipped.length,
+      preview,
+      skipped,
+    });
+  } catch (err: any) {
+    console.error('[member-tipe] upload-preview error:', err);
+    res.status(500).json({ error: err?.message || 'Gagal memproses preview file upload' });
+  }
+});
+
 memberTipeRouter.post('/apply-tipe', async (req, res) => {
   try {
     const branch = resolveCabang(req.body?.cabang);
@@ -267,23 +489,56 @@ memberTipeRouter.post('/apply-tipe', async (req, res) => {
       return;
     }
 
-    const gagal: string[] = [];
-    let count = 0;
+    // Kelompokkan per tipe agar update ke Supabase cukup dalam batch per 80 kode member
+    const grouped = new Map<MemberTipe, string[]>();
+    const invalidCodes: string[] = [];
+
     for (const item of items) {
       const kode = String(item.kode_member || '').trim().toUpperCase();
-      const tipe = String(item.tipe || '').trim();
-      if (!kode || !tipe) continue;
-      try {
-        await updateSupabase(
-          'tbtr_jadwal_bulanan',
-          `kode_member=eq.${encodeURIComponent(kode)}&cabang=eq.${encodeURIComponent(cabang)}&tipe_member=neq.Member%20Pilihan`,
-          { tipe_member: tipe }
-        );
-        count++;
-      } catch {
-        gagal.push(kode);
+      const tipe = normalizeUploadedTipe(String(item.tipe || ''));
+      if (!kode) continue;
+      if (!tipe || !VALID_TIPE_MEMBER.has(tipe)) {
+        invalidCodes.push(kode);
+        continue;
+      }
+      const list = grouped.get(tipe) || [];
+      if (!list.includes(kode)) list.push(kode);
+      grouped.set(tipe, list);
+    }
+
+    const gagal: string[] = [...invalidCodes];
+    let count = 0;
+    const CHUNK_SIZE = 80;
+
+    for (const [tipe, codes] of grouped.entries()) {
+      for (let i = 0; i < codes.length; i += CHUNK_SIZE) {
+        const chunk = codes.slice(i, i + CHUNK_SIZE);
+        const inList = chunk.map((c) => encodeURIComponent(c)).join(',');
+        try {
+          await updateSupabase(
+            'tbtr_jadwal_bulanan',
+            `kode_member=in.(${inList})&cabang=eq.${encodeURIComponent(cabang)}&tipe_member=neq.Member%20Pilihan`,
+            { tipe_member: tipe }
+          );
+          count += chunk.length;
+        } catch {
+          // Fallback satu per satu jika batch gagal
+          for (const kode of chunk) {
+            try {
+              await updateSupabase(
+                'tbtr_jadwal_bulanan',
+                `kode_member=eq.${encodeURIComponent(kode)}&cabang=eq.${encodeURIComponent(cabang)}&tipe_member=neq.Member%20Pilihan`,
+                { tipe_member: tipe }
+              );
+              count++;
+            } catch {
+              gagal.push(kode);
+            }
+          }
+        }
       }
     }
+
     res.json({ success: true, count, gagal });
   } catch (err: any) {
     console.error('[member-tipe] apply-tipe error:', err);
