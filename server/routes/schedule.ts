@@ -2469,3 +2469,273 @@ scheduleRouter.post('/spv-generate', async (req, res) => {
   }
 });
 
+/**
+ * GET /api/schedule/report-jadwal/export
+ * Export laporan jadwal terkunjungi / belum terkunjungi per user (1 sheet per user),
+ * dikelompokkan per tabel per hari per tanggal, lengkap dengan data CRM & transaksi belanja.
+ */
+scheduleRouter.get('/report-jadwal/export', async (req, res) => {
+  try {
+    const branch = resolveCabang(req.query.cabang);
+    if (!branch.ok) {
+      res.status(403).json({ error: branch.reason, cabang: branch.cabang });
+      return;
+    }
+    const cabang = branch.cabang;
+    const now = new Date();
+    const bulan = String(req.query.bulan || now.getMonth() + 1).padStart(2, '0');
+    const tahun = parseInt(String(req.query.tahun || now.getFullYear()), 10);
+    const petugas = String(req.query.petugas || '').trim();
+
+    const tglAwal = `${tahun}-${bulan}-01`;
+    const jmlHari = new Date(tahun, parseInt(bulan, 10), 0).getDate();
+    const tglAkhir = `${tahun}-${bulan}-${String(jmlHari).padStart(2, '0')}`;
+
+    let jadwalQuery = `tbtr_jadwal_bulanan?select=id,username,kode_member,nama_toko,tanggal_jadwal,status_visit,latitude,longitude,tipe_member&cabang=eq.${encodeURIComponent(
+      cabang
+    )}&tanggal_jadwal=gte.${tglAwal}&tanggal_jadwal=lte.${tglAkhir}&order=username.asc,tanggal_jadwal.asc,id.asc`;
+    if (petugas) {
+      jadwalQuery += `&username=eq.${encodeURIComponent(petugas)}`;
+    }
+
+    const jadwalRows = await fetchSupabaseAll<any>(jadwalQuery, { maxRows: 20000 }).catch(() => []);
+
+    // Ambil data kunjungan (tbtr_absensi_kunjungan) untuk cek berhasil_order per (username, kode_member, tanggal)
+    let visitQuery = `tbtr_absensi_kunjungan?select=username,kode_member,created_at,berhasil_order&cabang=eq.${encodeURIComponent(
+      cabang
+    )}&created_at=gte.${tglAwal}T00:00:00%2B07:00&created_at=lte.${tglAkhir}T23:59:59%2B07:00`;
+    if (petugas) {
+      visitQuery += `&username=eq.${encodeURIComponent(petugas)}`;
+    }
+    const visitRows = await fetchSupabaseAll<any>(visitQuery, { maxRows: 20000 }).catch(() => []);
+
+    const visitOrderMap = new Map<string, boolean>();
+    for (const v of visitRows || []) {
+      const u = String(v.username || '').trim().toLowerCase();
+      const kd = String(v.kode_member || '').trim().toUpperCase();
+      const dt = v.created_at
+        ? new Date(v.created_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' })
+        : '';
+      if (!u || !kd || !dt) continue;
+      const key = `${u}|${kd}|${dt}`;
+      const ok = v.berhasil_order === true || v.berhasil_order === 't';
+      if (ok || !visitOrderMap.has(key)) {
+        visitOrderMap.set(key, ok);
+      }
+    }
+
+    // Kumpulkan semua kode_member unik untuk query CRM & transaksi lokal
+    const kodeSet = new Set<string>();
+    for (const r of jadwalRows || []) {
+      const kd = String(r.kode_member || '').trim().toUpperCase();
+      if (kd) kodeSet.add(kd);
+    }
+    const kodeList = Array.from(kodeSet);
+
+    const crmMap = new Map<
+      string,
+      { nohppic1: string; koordinat: string; alamatusaha1: string; alamatusaha4: string }
+    >();
+    const rpMap = new Map<string, number>(); // key: kode_member|YYYY-MM-DD
+
+    if (kodeList.length > 0 && getDbStatus().connected) {
+      try {
+        const crmRows = await queryLocal<any>(
+          `SELECT
+             UPPER(TRIM(crm_kodemember)) AS kode_member,
+             COALESCE(crm_nohppic1, '') AS crm_nohppic1,
+             COALESCE(crm_koordinat, '') AS crm_koordinat,
+             COALESCE(crm_alamatusaha1, '') AS crm_alamatusaha1,
+             COALESCE(crm_alamatusaha4, '') AS crm_alamatusaha4
+           FROM tbmaster_customercrm
+           WHERE UPPER(TRIM(crm_kodemember)) = ANY($1::text[])`,
+          [kodeList]
+        );
+        for (const c of crmRows || []) {
+          crmMap.set(String(c.kode_member || '').trim().toUpperCase(), {
+            nohppic1: c.crm_nohppic1 || '',
+            koordinat: c.crm_koordinat || '',
+            alamatusaha1: c.crm_alamatusaha1 || '',
+            alamatusaha4: c.crm_alamatusaha4 || '',
+          });
+        }
+      } catch (err) {
+        console.warn('[report-jadwal] gagal query tbmaster_customercrm:', err);
+      }
+
+      try {
+        const obiRows = await queryLocal<any>(
+          `SELECT
+             UPPER(TRIM(H.OBI_KDMEMBER)) AS kode_member,
+             TO_CHAR(H.OBI_TGLPB, 'YYYY-MM-DD') AS tgl_pb,
+             SUM(H.OBI_TTLORDER + H.OBI_TTLPPN - COALESCE(P.CASHBACK_ORDER, 0)) AS total_rp
+           FROM tbtr_obi_h H
+           INNER JOIN tbmaster_customer C ON H.OBI_KDMEMBER = C.CUS_KODEMEMBER
+           LEFT JOIN (
+             SELECT NO_PB, SUM(CASHBACK_ORDER) AS CASHBACK_ORDER
+             FROM PROMO_KLIKIGR
+             GROUP BY NO_PB
+           ) P ON P.NO_PB = H.OBI_NOPB
+           WHERE C.CUS_KODEIGR = $1
+             AND UPPER(TRIM(H.OBI_KDMEMBER)) = ANY($2::text[])
+             AND H.OBI_TGLPB BETWEEN $3 AND $4
+             AND (H.OBI_RECID IS NULL OR UPPER(H.OBI_RECID) NOT LIKE '%B%')
+           GROUP BY UPPER(TRIM(H.OBI_KDMEMBER)), TO_CHAR(H.OBI_TGLPB, 'YYYY-MM-DD')`,
+          [cabang, kodeList, `${tglAwal} 00:00:00`, `${tglAkhir} 23:59:59`]
+        );
+        for (const o of obiRows || []) {
+          const kd = String(o.kode_member || '').trim().toUpperCase();
+          const tgl = String(o.tgl_pb || '').trim();
+          if (kd && tgl) {
+            rpMap.set(`${kd}|${tgl}`, parseFloat(o.total_rp) || 0);
+          }
+        }
+      } catch (err) {
+        console.warn('[report-jadwal] gagal query tbtr_obi_h:', err);
+      }
+    }
+
+    // Kelompokkan per user -> per tanggal
+    const byUser = new Map<string, Map<string, any[]>>();
+    for (const r of jadwalRows || []) {
+      const user = String(r.username || 'TANPA_USER').trim();
+      const tgl = String(r.tanggal_jadwal || '').trim();
+      if (!byUser.has(user)) byUser.set(user, new Map());
+      const byDate = byUser.get(user)!;
+      if (!byDate.has(tgl)) byDate.set(tgl, []);
+      byDate.get(tgl)!.push(r);
+    }
+
+    const wb = new ExcelJS.Workbook();
+    const usedSheetNames = new Set<string>();
+
+    if (byUser.size === 0) {
+      const ws = wb.addWorksheet('Kosong');
+      ws.addRow([`Tidak ada data jadwal untuk Cabang ${cabang} periode ${tahun}-${bulan}`]);
+    } else {
+      for (const [user, byDate] of byUser.entries()) {
+        // Sanitasi nama sheet Excel (maks 31 karakter, tanpa \ / ? * [ ] :)
+        let baseName = user.replace(/[\\/?*[\]:]/g, '_').trim() || 'USER';
+        baseName = baseName.slice(0, 31);
+        let sheetName = baseName;
+        let idx = 1;
+        while (usedSheetNames.has(sheetName.toUpperCase())) {
+          const suffix = `_${idx++}`;
+          sheetName = baseName.slice(0, 31 - suffix.length) + suffix;
+        }
+        usedSheetNames.add(sheetName.toUpperCase());
+
+        const ws = wb.addWorksheet(sheetName);
+        ws.addRow([`REPORT JADWAL KUNJUNGAN - ${user.toUpperCase()} (CABANG ${cabang})`]);
+        ws.getRow(1).font = { bold: true, size: 12 };
+        ws.addRow([`Periode: ${tahun}-${bulan}`]);
+        ws.addRow([]);
+
+        const sortedDates = Array.from(byDate.keys()).sort();
+        for (const tgl of sortedDates) {
+          const items = byDate.get(tgl) || [];
+          const labelHari = tgl
+            ? new Date(`${tgl}T00:00:00`).toLocaleDateString('id-ID', {
+                weekday: 'long',
+                day: '2-digit',
+                month: 'long',
+                year: 'numeric',
+              })
+            : '-';
+
+          const dateRow = ws.addRow([`Tanggal: ${labelHari} (${tgl})`]);
+          dateRow.font = { bold: true, size: 11, color: { argb: 'FF1E3A8A' } };
+
+          const header = ws.addRow([
+            'NO',
+            'KODEMEMBER',
+            'MR(username)',
+            'NAMA TOKO',
+            'STATUS KUNJUNGAN',
+            'NO HP MEMBER',
+            'ALAMAT TOKO',
+            'KELURAHAN',
+            'TITIK KOORDINAT',
+            'BELANJA',
+            'RUPIAH',
+          ]);
+          styleHeaderRow(header);
+
+          let countTerkunjungi = 0;
+          let countBelum = 0;
+          let countBelanja = 0;
+          let sumRupiah = 0;
+
+          items.forEach((item, i) => {
+            const kd = String(item.kode_member || '').trim().toUpperCase();
+            const isTerkunjungi = String(item.status_visit || '').trim().toLowerCase() !== 'pending';
+            if (isTerkunjungi) countTerkunjungi++;
+            else countBelum++;
+
+            const crm = crmMap.get(kd);
+            const fallbackKoord =
+              item.latitude && item.longitude ? `${item.latitude}, ${item.longitude}` : '';
+            const rp = rpMap.get(`${kd}|${tgl}`) || 0;
+            const visitBelanja = visitOrderMap.get(`${user.toLowerCase()}|${kd}|${tgl}`) === true;
+            const isBelanja = rp > 0 || visitBelanja;
+
+            if (isBelanja) countBelanja++;
+            sumRupiah += rp;
+
+            const row = ws.addRow([
+              i + 1,
+              kd,
+              user,
+              item.nama_toko || '-',
+              isTerkunjungi ? 'Terkunjungi' : 'Belum',
+              crm?.nohppic1 || '-',
+              crm?.alamatusaha1 || '-',
+              crm?.alamatusaha4 || '-',
+              crm?.koordinat || fallbackKoord || '-',
+              isBelanja ? 'Ya' : 'Tidak',
+              rp,
+            ]);
+            row.getCell(11).numFmt = '#,##0';
+          });
+
+          const totalRow = ws.addRow([
+            '',
+            'TOTAL',
+            '',
+            `${items.length} Toko`,
+            `Terkunjungi: ${countTerkunjungi} | Belum: ${countBelum}`,
+            '',
+            '',
+            '',
+            '',
+            `Belanja: ${countBelanja}`,
+            sumRupiah,
+          ]);
+          totalRow.font = { bold: true };
+          totalRow.getCell(11).numFmt = '#,##0';
+          ws.addRow([]);
+        }
+
+        ws.columns = [
+          { width: 6 },
+          { width: 16 },
+          { width: 16 },
+          { width: 30 },
+          { width: 24 },
+          { width: 18 },
+          { width: 32 },
+          { width: 24 },
+          { width: 24 },
+          { width: 14 },
+          { width: 18 },
+        ];
+      }
+    }
+
+    await sendWorkbook(res, wb, `Report_Jadwal_${cabang}_${tahun}_${bulan}.xlsx`);
+  } catch (err: any) {
+    console.error('[schedule] report-jadwal export error:', err);
+    res.status(500).json({ error: err?.message || 'Gagal export report jadwal' });
+  }
+});
+

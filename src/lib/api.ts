@@ -363,6 +363,14 @@ export function fetchBelumTerkunjungi(petugas: string, cabang: string): Promise<
   return getJson(`/api/schedule/belum-terkunjungi?${q}`);
 }
 
+export function exportReportJadwalUrl(cabang: string, bulan?: string, tahun?: string, petugas?: string): string {
+  const q = new URLSearchParams({ cabang });
+  if (bulan) q.set('bulan', bulan);
+  if (tahun) q.set('tahun', tahun);
+  if (petugas) q.set('petugas', petugas);
+  return `/api/schedule/report-jadwal/export?${q}`;
+}
+
 export async function rescheduleJadwal(ids: number[], tanggal: string): Promise<{ success: boolean; count: number; tanggal: string }> {
   const res = await fetch('/api/schedule/reschedule', {
     method: 'POST',

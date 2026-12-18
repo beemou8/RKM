@@ -10,8 +10,9 @@ import {
   X,
   CheckCircle2,
   UploadCloud,
+  FileSpreadsheet,
 } from 'lucide-react';
-import { fetchScheduleAdvisors, fetchBelumTerkunjungi, rescheduleJadwal } from '../lib/api';
+import { fetchScheduleAdvisors, fetchBelumTerkunjungi, rescheduleJadwal, exportReportJadwalUrl } from '../lib/api';
 import type { BelumTerkunjungiResponse } from '../types';
 import { Card, Select, Button, EmptyState, Input, Pagination } from '../components/ui';
 import type { LayoutContext } from '../components/Layout';
@@ -167,11 +168,18 @@ export default function JadwalBelumTerkunjungi() {
             Cabang <span className="text-amber-400 font-semibold">{cabang}</span> &middot; 
           </p>
         </div>
-        {result && totalBelumTerkunjungi > 0 && (
-          <Button variant="primary" onClick={openRescheduleModal} disabled={selectedCount === 0}>
-            <CalendarClock className="w-3.5 h-3.5" /> Jadwalkan Ulang ({selectedCount})
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <a href={exportReportJadwalUrl(cabang, undefined, undefined, petugas)}>
+            <Button variant="success">
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Export Report Jadwal
+            </Button>
+          </a>
+          {result && totalBelumTerkunjungi > 0 && (
+            <Button variant="primary" onClick={openRescheduleModal} disabled={selectedCount === 0}>
+              <CalendarClock className="w-3.5 h-3.5" /> Jadwalkan Ulang ({selectedCount})
+            </Button>
+          )}
+        </div>
       </Card>
 
       <Card className="p-4">
